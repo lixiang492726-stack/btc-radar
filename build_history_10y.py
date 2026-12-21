@@ -9,6 +9,8 @@ BASE_DIR = Path(__file__).resolve().parent
 OUT_PATH = BASE_DIR / "data" / "history_10y.json"
 SNAP_PATH = BASE_DIR / "data" / "onchain_snapshot.json"
 TARGET_DAYS = 3650
+MVRV_PCT_WINDOW = 1460
+DEV_MA_WINDOW = 365
 
 
 def fetch_json(url: str):
@@ -52,7 +54,6 @@ def fetch_binance_1d_10y() -> dict[str, dict]:
 
 
 def fetch_fg_history() -> dict[str, int]:
-    # alternative.me 历史接口通常最多返回全量可用日线（limit=0 取全部）
     data = fetch_json("https://api.alternative.me/fng/?limit=0&format=json")
     out = {}
     for item in data.get("data", []):
@@ -83,12 +84,17 @@ def fetch_funding_history(start_ms: int, end_ms: int) -> dict[str, float]:
     return {d: round(sum(v) / len(v), 6) for d, v in buckets.items()}
 
 
-def rolling_percentile(values: list[float | None], idx: int, window: int = 365) -> float | None:
+def rolling_percentile(
+    values: list[float | None],
+    idx: int,
+    window: int = 365,
+    min_periods: int = 30,
+) -> float | None:
     cur = values[idx]
     if cur is None:
         return None
     hist = [v for v in values[max(0, idx - window + 1): idx + 1] if v is not None]
-    if len(hist) < 30:
+    if len(hist) < min_periods:
         return None
     le = sum(1 for v in hist if v <= cur)
     return round(le / len(hist), 4)
@@ -132,22 +138,34 @@ def main() -> None:
     funding_pct_1y = [rolling_percentile(funding_7d, i, 365) for i in range(len(dates))]
 
     result = []
+    mvrv_proxies: list[float | None] = []
+    mvrv_devs_365d: list[float | None] = []
     running_peak = 0.0
+
     for i, d in enumerate(dates):
         c = closes[i]
         running_peak = max(running_peak, c)
         dd_from_peak = round((c / running_peak - 1.0), 4) if running_peak > 0 else 0.0
 
-        win = closes[max(0, i - 1399): i + 1]
-        dma200w = sum(win) / len(win)
+        win_200w = closes[max(0, i - 1399): i + 1]
+        dma200w = sum(win_200w) / len(win_200w)
+
+        win_365d = closes[max(0, i - DEV_MA_WINDOW + 1): i + 1]
+        dma365 = sum(win_365d) / len(win_365d)
+        mvrv_dev_365d = round(c / max(dma365, 1.0), 4) if len(win_365d) >= 60 else None
+        mvrv_devs_365d.append(mvrv_dev_365d)
+
         mom_30d = (c / closes[i - 30] - 1.0) if i >= 30 else None
         mom_90d = (c / closes[i - 90] - 1.0) if i >= 90 else None
+
         mvrv_proxy = round(math.log(max(c, 1.0) / max(dma200w, 1.0)) * 2.2 + 1.0, 3)
+        mvrv_proxies.append(mvrv_proxy)
 
         row = {
             "date": d,
             "close": round(c, 2),
             "dma200w": round(dma200w, 2),
+            "dma365": round(dma365, 2),
             "dd_from_peak": dd_from_peak,
             "fg": fg_map.get(d),
             "funding": raw_funding[i],
@@ -157,6 +175,10 @@ def main() -> None:
             "mom_90d": round(mom_90d, 4) if mom_90d is not None else None,
             "mvrv_proxy": mvrv_proxy,
             "mvrv_proxy_pct": None,
+            "mvrv_dev_365d": mvrv_dev_365d,
+            "mvrv_dev_365d_pct": None,
+            "valuation_top_signal": False,
+            "top_signal_reason": None,
             "mvrv_z": None,
             "lth_trend_30d_pct": None,
             "miner_recovering": None,
@@ -173,15 +195,48 @@ def main() -> None:
 
         result.append(row)
 
-    sorted_proxies = sorted(r["mvrv_proxy"] for r in result)
-    n = max(1, len(sorted_proxies))
-    for r in result:
-        pos = sum(1 for x in sorted_proxies if x <= r["mvrv_proxy"])
-        r["mvrv_proxy_pct"] = round(pos / n, 4)
+    for i, r in enumerate(result):
+        proxy_pct = rolling_percentile(mvrv_proxies, i, window=MVRV_PCT_WINDOW, min_periods=30)
+        dev_pct = rolling_percentile(mvrv_devs_365d, i, window=MVRV_PCT_WINDOW, min_periods=30)
+        r["mvrv_proxy_pct"] = proxy_pct
+        r["mvrv_dev_365d_pct"] = dev_pct
+
+        dev_val = r["mvrv_dev_365d"]
+        fg_val = r["fg"]
+        mom30 = r["mom_30d"]
+        mom90 = r["mom_90d"]
+        near_peak = (r["dd_from_peak"] is None) or (r["dd_from_peak"] >= -0.20)
+
+        hit_dev_pct = dev_pct is not None and dev_pct >= 0.92 and near_peak
+        hit_proxy_pct = proxy_pct is not None and proxy_pct >= 0.94 and near_peak
+        hit_dev_abs = dev_val is not None and dev_val >= 1.95
+        hit_overheat_combo = (
+            near_peak
+            and (dev_val is not None and dev_val >= 1.70)
+            and (fg_val is not None and fg_val >= 78)
+            and ((mom30 is not None and mom30 >= 0.25) or (mom90 is not None and mom90 >= 0.55))
+        )
+
+        reasons = []
+        if hit_dev_pct:
+            reasons.append("dev365_pct>=0.92")
+        if hit_proxy_pct:
+            reasons.append("proxy_pct>=0.94")
+        if hit_dev_abs:
+            reasons.append("dev365>=1.95")
+        if hit_overheat_combo:
+            reasons.append("overheat_combo")
+
+        r["valuation_top_signal"] = bool(reasons)
+        r["top_signal_reason"] = "+".join(reasons) if reasons else None
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-    print(f"Saved {len(result)} days -> {OUT_PATH} ({result[0]['date']} ~ {result[-1]['date']})")
+    hit_2021 = sum(1 for r in result if r["date"].startswith("2021-") and r["valuation_top_signal"])
+    print(
+        f"Saved {len(result)} days -> {OUT_PATH} "
+        f"({result[0]['date']} ~ {result[-1]['date']}), 2021_top_hits={hit_2021}"
+    )
 
 
 if __name__ == "__main__":
