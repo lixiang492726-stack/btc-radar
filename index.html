@@ -13,7 +13,7 @@
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); }
     header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
-    header h1 { margin: 0; font-size: 15px; }
+    header h1 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     button, label.btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
     button:hover, label.btn:hover { border-color: var(--accent); }
@@ -22,31 +22,40 @@
     @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
     .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
     .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+    @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
     .kpi .label { font-size: 12px; color: var(--muted); }
     .kpi .val { font-size: 19px; font-weight: 700; margin-top: 4px; }
     .kpi .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
-    .timeline-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
-    input[type="range"] { flex: 1; accent-color: var(--accent); }
-    canvas { width: 100%; height: 320px; display: block; background: #0d121c; border-radius: 10px; border: 1px solid var(--border); }
+    .timeline-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+    input[type="range"] { flex: 1; min-width: 180px; accent-color: var(--accent); }
+    canvas { width: 100%; height: 320px; display: block; background: #0d121c; border-radius: 10px; border: 1px solid var(--border); cursor: crosshair; }
     .subcanvas { height: 140px; margin-top: 10px; }
     .dims { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 720px) { .dims { grid-template-columns: 1fr; } }
     .dim-list { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; }
-    .dim-list li { display: flex; justify-content: space-between; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); margin-bottom: 6px; }
+    .dim-list li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); margin-bottom: 6px; }
     .on-buy { color: var(--buy); font-weight: 600; }
     .on-sell { color: var(--sell); font-weight: 600; }
     .off { color: var(--muted); }
     .proxy { color: #eab308; }
     .side label { display: block; font-size: 12px; color: var(--muted); margin-top: 10px; }
     .side input, .side select { width: 100%; margin-top: 4px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
-    .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); }
+    .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
     .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
   </style>
 </head>
 <body>
   <header>
-    <div><h1>BTC 10年日线双周期雷达 <span class="pill" id="sourcePill">加载中...</span></h1></div>
+    <div>
+      <h1>
+        BTC 10年日线双周期雷达
+        <span class="pill" id="sourcePill">加载中...</span>
+        <span class="pill" id="hitPill">2021命中: -</span>
+      </h1>
+    </div>
     <div class="toolbar">
+      <button id="btnJump2021">跳到 2021-04-14</button>
       <button id="btnReload">重载 data/history_10y.json</button>
       <label class="btn">导入 JSON<input type="file" id="fileHistory" accept=".json" /></label>
     </div>
@@ -78,7 +87,7 @@
 
       <div class="card dims">
         <div><strong>绿色抄底 4 维（7日费率去噪）</strong><ul class="dim-list" id="bearDims"></ul></div>
-        <div><strong>红色逃顶 4 维（含 12万派发区补信号）</strong><ul class="dim-list" id="bullDims"></ul></div>
+        <div><strong>红色逃顶 4 维（1460d分位 + 顶部信号）</strong><ul class="dim-list" id="bullDims"></ul></div>
       </div>
     </section>
 
@@ -93,10 +102,10 @@
         <label>恐慌贪婪阈值 (≤)</label><input type="number" id="fgThreshold" value="22" />
         <label>费率拥挤分位 (≥ 1年分位)</label><input type="number" step="0.05" min="0.5" max="0.99" id="fundingPctThresh" value="0.85" />
         <label>14日情绪过热累计天数 (≥)</label><input type="number" min="1" max="14" id="fgPersistDays" value="5" />
-        <label>估值代理偏离阈值 (≥)</label><input type="number" step="0.2" id="mvrvProxyBull" value="3.8" />
-        <label>估值代理全样本分位 (≥)</label><input type="number" step="0.02" min="0.5" max="0.99" id="mvrvProxyPctBull" value="0.90" />
+        <label>估值代理偏离阈值 (≥)</label><input type="number" step="0.1" id="mvrvProxyBull" value="2.8" />
+        <label>估值滚动分位阈值 (≥)</label><input type="number" step="0.02" min="0.4" max="0.99" id="mvrvProxyPctBull" value="0.88" />
         <p class="note" style="margin-top:10px;">
-          自动尝试读取 <code>data/history_10y.json</code>（兼容回退 <code>data/history_5y.json</code>）。
+          优先读取 <code>data/history_10y.json</code>（兼容回退 <code>data/history_5y.json</code>）；逃顶估值维度优先认后端 <code>valuation_top_signal</code>，并带回撤护栏。
         </p>
       </div>
     </aside>
@@ -109,7 +118,7 @@
     let cfg = {
       athPrice: 126200, athDate: "2025-10-07", macroPeaked: "true",
       fgThreshold: 22, fundingPctThresh: 0.85, fgPersistDays: 5,
-      mvrvProxyBull: 3.8, mvrvProxyPctBull: 0.90
+      mvrvProxyBull: 2.8, mvrvProxyPctBull: 0.88
     };
 
     function monthsBetween(aStr, bStr) {
@@ -121,7 +130,6 @@
       const row = historyData[i];
       const dd = (cfg.athPrice - row.close) / Math.max(cfg.athPrice, 1);
       const months = monthsBetween(cfg.athDate, row.date);
-      const macroOk = cfg.macroPeaked === "true";
       const f7 = row.funding_7d ?? row.funding;
       const pct = row.funding_pct_1y;
 
@@ -132,13 +140,17 @@
         { name: "情绪冰点", ok: row.fg != null && row.fg <= cfg.fgThreshold, val: row.fg ?? "缺", cls: "" },
         { name: "估值见底(代理)", ok: row.mvrv_proxy != null && row.mvrv_proxy <= 1.2, val: row.mvrv_proxy ?? "缺", cls: "proxy" },
         { name: "杠杆重置(7d)", ok: f7 != null && f7 <= 0.00003, val: f7 ?? "缺", cls: "" },
-        { name: "时空到位", ok: dd >= 0.5 && months >= 6 , val: `-${(dd * 100).toFixed(1)}%/${months}m`, cls: "" }
+        { name: "时空到位", ok: dd >= 0.5 && months >= 6, val: `-${(dd * 100).toFixed(1)}%/${months}m`, cls: "" }
       ];
 
-      const proxyPct = row.mvrv_proxy_pct;
+      const effectivePct = row.mvrv_dev_365d_pct ?? row.mvrv_proxy_pct;
+      const nearPeak = row.dd_from_peak == null || row.dd_from_peak >= -0.20;
       const valHot =
-        (row.mvrv_proxy != null && row.mvrv_proxy >= cfg.mvrvProxyBull) ||
-        (proxyPct != null && proxyPct >= cfg.mvrvProxyPctBull);
+        Boolean(row.valuation_top_signal) ||
+        (nearPeak && (
+          (row.mvrv_proxy != null && row.mvrv_proxy >= cfg.mvrvProxyBull) ||
+          (effectivePct != null && effectivePct >= cfg.mvrvProxyPctBull)
+        ));
 
       const momHot =
         (row.mom_30d != null && row.mom_30d >= 0.35) ||
@@ -151,14 +163,14 @@
 
       const nearHigh = row.dd_from_peak == null ? true : row.dd_from_peak >= -0.18;
       const emoHot = fgHotDays >= Math.max(3, cfg.fgPersistDays - 2) && nearHigh;
-
       const fundingHot = pct != null && pct >= Math.min(cfg.fundingPctThresh, 0.75);
 
+      const tag = row.top_signal_reason ? ` · ${row.top_signal_reason}` : "";
       const bullDims = [
         {
           name: "估值分位/偏离",
           ok: valHot,
-          val: proxyPct != null ? `${(proxyPct * 100).toFixed(0)}% / ${row.mvrv_proxy}` : (row.mvrv_proxy ?? "缺"),
+          val: effectivePct != null ? `${(effectivePct * 100).toFixed(0)}% / ${row.mvrv_proxy}${tag}` : (row.mvrv_proxy ?? "缺"),
           cls: "proxy"
         },
         { name: "高位情绪持续", ok: emoHot, val: `${fgHotDays}/14天`, cls: "" },
@@ -220,6 +232,9 @@
       const scores = historyData.map((_, i) => scoreAt(i));
       const cur = scores[idx];
 
+      const hits2021 = historyData.filter((r, i) => r.date.startsWith("2021-") && scores[i].bullDims[0].ok).length;
+      document.getElementById("hitPill").textContent = `2021估值命中: ${hits2021}天`;
+
       document.getElementById("sourcePill").textContent = sourceLabel;
       document.getElementById("slider").max = historyData.length - 1;
       document.getElementById("slider").value = idx;
@@ -271,7 +286,14 @@
     document.getElementById("btnPrev30").onclick = () => move(-30);
     document.getElementById("btnNext30").onclick = () => move(30);
     document.getElementById("btnReload").onclick = loadAuto;
-    document.getElementById("jumpDate").onchange = e => { const i = historyData.findIndex(r => r.date >= e.target.value); if (i >= 0) { idx = i; render(); } };
+    document.getElementById("btnJump2021").onclick = () => {
+      const i = historyData.findIndex(r => r.date >= "2021-04-14");
+      if (i >= 0) { idx = i; render(); }
+    };
+    document.getElementById("jumpDate").onchange = e => {
+      const i = historyData.findIndex(r => r.date >= e.target.value);
+      if (i >= 0) { idx = i; render(); }
+    };
     document.getElementById("fileHistory").onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
       historyData = JSON.parse(await f.text()); idx = historyData.length - 1; sourceLabel = f.name; render();
