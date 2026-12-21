@@ -19,15 +19,30 @@ def fetch_json(url: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_binance_1d_10y() -> dict[str, dict]:
-    """分页拉取约 3650 天 BTCUSDT 日线。"""
+def _load_existing_klines() -> dict[str, dict]:
+    if not OUT_PATH.exists():
+        return {}
+    try:
+        rows = json.loads(OUT_PATH.read_text(encoding="utf-8"))
+        out = {}
+        for r in rows:
+            d = r.get("date")
+            c = r.get("close")
+            if d and c is not None:
+                out[d] = {"date": d, "open_ms": 0, "close": float(c)}
+        return out
+    except Exception:
+        return {}
+
+
+def _fetch_binance_from_host(base_url: str, target_len: int) -> dict[str, dict]:
     end_ms = int(time.time() * 1000)
     collected: list = []
     seen_opens: set[int] = set()
 
-    while len(collected) < TARGET_DAYS + 1400:
+    while len(collected) < target_len:
         batch = fetch_json(
-            f"https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000&endTime={end_ms}"
+            f"{base_url}/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000&endTime={end_ms}"
         )
         if not batch:
             break
@@ -51,6 +66,44 @@ def fetch_binance_1d_10y() -> dict[str, dict]:
         d = datetime.fromtimestamp(int(k[0]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
         out[d] = {"date": d, "open_ms": int(k[0]), "close": float(k[4])}
     return out
+
+
+def _fetch_kraken_1d_fallback() -> dict[str, dict]:
+    data = fetch_json("https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440")
+    result = data.get("result", {})
+    rows = next((v for k, v in result.items() if k != "last"), [])
+    out = {}
+    for r in rows[-TARGET_DAYS:]:
+        ts = int(r[0])
+        d = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        out[d] = {"date": d, "open_ms": ts * 1000, "close": float(r[4])}
+    return out
+
+
+def fetch_binance_1d_10y() -> dict[str, dict]:
+    """多源拉取日线，遇 451/风控自动切镜像；全失败时回退已有 JSON。"""
+    need = TARGET_DAYS + 1400
+    for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+        try:
+            out = _fetch_binance_from_host(host, need)
+            if len(out) >= 365:
+                return out
+        except Exception as exc:
+            print(f"[WARN] {host} klines 拉取失败: {exc}")
+
+    try:
+        out = _fetch_kraken_1d_fallback()
+        if len(out) >= 365:
+            print("[INFO] 已切换 Kraken XBTUSD 日线兜底")
+            return out
+    except Exception as exc:
+        print(f"[WARN] Kraken klines 拉取失败: {exc}")
+
+    cached = _load_existing_klines()
+    if cached:
+        print("[WARN] 所有行情源不可用，复用现有 history_10y.json 日线重算指标")
+        return cached
+    raise RuntimeError("所有日线数据源均不可用且无本地缓存")
 
 
 def fetch_fg_history() -> dict[str, int]:
