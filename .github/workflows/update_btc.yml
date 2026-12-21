@@ -1,1 +1,31 @@
+name: Update BTC Radar Data
 
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build history_10y.json
+        run: |
+          mkdir -p data
+          python build_history_10y.py
+          if [ -f data/history_10y.json ]; then
+            cp data/history_10y.json history_10y.json
+          fi
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/history_10y.json history_10y.json || true
+          git diff --staged --quiet || (git commit -m "chore: update history_10y.json" && git push)
