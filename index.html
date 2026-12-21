@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BTC 10年日线双周期雷达（绿抄底 / 红逃顶）</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --panel: #131a26; --panel-2: #192232; --border: #27344a;
+      --text: #e6edf7; --muted: #8fa1bc; --accent: #38bdf8;
+      --buy: #22c55e; --sell: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
+    header h1 { margin: 0; font-size: 15px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, label.btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
+    button:hover, label.btn:hover { border-color: var(--accent); }
+    input[type="file"] { display: none; }
+    main { display: grid; grid-template-columns: 1fr 300px; gap: 14px; padding: 14px 18px; max-width: 1440px; margin: 0 auto; }
+    @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+    .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+    .kpi .label { font-size: 12px; color: var(--muted); }
+    .kpi .val { font-size: 19px; font-weight: 700; margin-top: 4px; }
+    .kpi .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .timeline-row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); }
+    canvas { width: 100%; height: 320px; display: block; background: #0d121c; border-radius: 10px; border: 1px solid var(--border); }
+    .subcanvas { height: 140px; margin-top: 10px; }
+    .dims { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .dim-list { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; }
+    .dim-list li { display: flex; justify-content: space-between; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); margin-bottom: 6px; }
+    .on-buy { color: var(--buy); font-weight: 600; }
+    .on-sell { color: var(--sell); font-weight: 600; }
+    .off { color: var(--muted); }
+    .proxy { color: #eab308; }
+    .side label { display: block; font-size: 12px; color: var(--muted); margin-top: 10px; }
+    .side input, .side select { width: 100%; margin-top: 4px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+    .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); }
+    .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><h1>BTC 10年日线双周期雷达 <span class="pill" id="sourcePill">加载中...</span></h1></div>
+    <div class="toolbar">
+      <button id="btnReload">重载 data/history_10y.json</button>
+      <label class="btn">导入 JSON<input type="file" id="fileHistory" accept=".json" /></label>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="card">
+        <div class="kpis">
+          <div class="kpi"><div class="label">日线收盘</div><div class="val" id="kpiPrice">-</div><div class="sub" id="kpiDate">-</div></div>
+          <div class="kpi"><div class="label">绿色抄底 (0–4)</div><div class="val" id="kpiBear" style="color:var(--buy)">-</div><div class="sub" id="kpiBearSub">-</div></div>
+          <div class="kpi"><div class="label">红色逃顶 (0–4)</div><div class="val" id="kpiBull" style="color:var(--sell)">-</div><div class="sub" id="kpiBullSub">-</div></div>
+          <div class="kpi"><div class="label">右侧乘数</div><div class="val" id="kpiMult" style="color:var(--accent)">-</div><div class="sub" id="kpiRightSub">-</div></div>
+        </div>
+
+        <div class="timeline-row">
+          <button id="btnPlay">播放</button>
+          <button id="btnPrev1">-1天</button>
+          <button id="btnNext1">+1天</button>
+          <button id="btnPrev30">-30天</button>
+          <button id="btnNext30">+30天</button>
+          <input type="range" id="slider" min="0" max="0" value="0" />
+          <span class="pill" id="idxLabel">0 / 0</span>
+        </div>
+
+        <canvas id="priceChart" width="980" height="320"></canvas>
+        <canvas id="scoreChart" class="subcanvas" width="980" height="140"></canvas>
+      </div>
+
+      <div class="card dims">
+        <div><strong>绿色抄底 4 维（7日费率去噪）</strong><ul class="dim-list" id="bearDims"></ul></div>
+        <div><strong>红色逃顶 4 维（含 12万派发区补信号）</strong><ul class="dim-list" id="bullDims"></ul></div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <div class="card">
+        <strong>回测参数</strong>
+        <label>跳到日期</label><input type="date" id="jumpDate" />
+        <label>ATH 价格</label><input type="number" id="athPrice" value="126200" />
+        <label>ATH 日期</label><input type="date" id="athDate" value="2025-10-07" />
+        <label>宏观紧缩已见顶</label>
+        <select id="macroPeaked"><option value="true" selected>true</option><option value="false">false</option></select>
+        <label>恐慌贪婪阈值 (≤)</label><input type="number" id="fgThreshold" value="22" />
+        <label>费率拥挤分位 (≥ 1年分位)</label><input type="number" step="0.05" min="0.5" max="0.99" id="fundingPctThresh" value="0.85" />
+        <label>14日情绪过热累计天数 (≥)</label><input type="number" min="1" max="14" id="fgPersistDays" value="5" />
+        <label>估值代理偏离阈值 (≥)</label><input type="number" step="0.2" id="mvrvProxyBull" value="3.8" />
+        <label>估值代理全样本分位 (≥)</label><input type="number" step="0.02" min="0.5" max="0.99" id="mvrvProxyPctBull" value="0.90" />
+        <p class="note" style="margin-top:10px;">
+          自动尝试读取 <code>data/history_10y.json</code>（兼容回退 <code>data/history_5y.json</code>）。
+        </p>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let historyData = [];
+    let idx = 0;
+    let sourceLabel = "未加载";
+    let cfg = {
+      athPrice: 126200, athDate: "2025-10-07", macroPeaked: "true",
+      fgThreshold: 22, fundingPctThresh: 0.85, fgPersistDays: 5,
+      mvrvProxyBull: 3.8, mvrvProxyPctBull: 0.90
+    };
+
+    function monthsBetween(aStr, bStr) {
+      const a = new Date(aStr), b = new Date(bStr);
+      return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+    }
+
+    function scoreAt(i) {
+      const row = historyData[i];
+      const dd = (cfg.athPrice - row.close) / Math.max(cfg.athPrice, 1);
+      const months = monthsBetween(cfg.athDate, row.date);
+      const macroOk = cfg.macroPeaked === "true";
+      const f7 = row.funding_7d ?? row.funding;
+      const pct = row.funding_pct_1y;
+
+      const win14 = historyData.slice(Math.max(0, i - 13), i + 1);
+      const fgHotDays = win14.filter(r => r.fg != null && r.fg >= 75).length;
+
+      const bearDims = [
+        { name: "情绪冰点", ok: row.fg != null && row.fg <= cfg.fgThreshold, val: row.fg ?? "缺", cls: "" },
+        { name: "估值见底(代理)", ok: row.mvrv_proxy != null && row.mvrv_proxy <= 1.2, val: row.mvrv_proxy ?? "缺", cls: "proxy" },
+        { name: "杠杆重置(7d)", ok: f7 != null && f7 <= 0.00003, val: f7 ?? "缺", cls: "" },
+        { name: "时空到位", ok: dd >= 0.5 && months >= 6 , val: `-${(dd * 100).toFixed(1)}%/${months}m`, cls: "" }
+      ];
+
+      const proxyPct = row.mvrv_proxy_pct;
+      const valHot =
+        (row.mvrv_proxy != null && row.mvrv_proxy >= cfg.mvrvProxyBull) ||
+        (proxyPct != null && proxyPct >= cfg.mvrvProxyPctBull);
+
+      const momHot =
+        (row.mom_30d != null && row.mom_30d >= 0.35) ||
+        (row.mom_90d != null && row.mom_90d >= 0.65);
+
+      const nearAthZone = row.dd_from_peak != null && row.dd_from_peak >= -0.12;
+      const momDecel =
+        (row.mom_30d != null && row.mom_30d >= 0.18 && nearAthZone) ||
+        (row.mom_90d != null && row.mom_90d >= 0.40 && nearAthZone);
+
+      const nearHigh = row.dd_from_peak == null ? true : row.dd_from_peak >= -0.18;
+      const emoHot = fgHotDays >= Math.max(3, cfg.fgPersistDays - 2) && nearHigh;
+
+      const fundingHot = pct != null && pct >= Math.min(cfg.fundingPctThresh, 0.75);
+
+      const bullDims = [
+        {
+          name: "估值分位/偏离",
+          ok: valHot,
+          val: proxyPct != null ? `${(proxyPct * 100).toFixed(0)}% / ${row.mvrv_proxy}` : (row.mvrv_proxy ?? "缺"),
+          cls: "proxy"
+        },
+        { name: "高位情绪持续", ok: emoHot, val: `${fgHotDays}/14天`, cls: "" },
+        { name: "杠杆拥挤(分位)", ok: fundingHot, val: pct != null ? `${(pct * 100).toFixed(0)}%` : "缺", cls: "" },
+        {
+          name: "高位动量/派发",
+          ok: momHot || momDecel,
+          val: row.mom_30d != null ? `30d ${(row.mom_30d * 100).toFixed(0)}%` : "缺",
+          cls: ""
+        }
+      ];
+
+      const bearScore = bearDims.filter(d => d.ok).length;
+      const bullScore = bullDims.filter(d => d.ok).length;
+      const rightOk = row.is_real_snapshot && row.lth_trend_30d_pct > 0.005 && row.miner_recovering === true;
+      return { bearDims, bullDims, bearScore, bullScore, mult: rightOk ? 1.3 : 1.0, rightOk };
+    }
+
+    function draw(scores) {
+      const pc = document.getElementById("priceChart"), pctx = pc.getContext("2d");
+      const w = pc.width, h = pc.height;
+      pctx.clearRect(0, 0, w, h);
+      const closes = historyData.map(r => r.close);
+      const minP = Math.min(...closes) * 0.92, maxP = Math.max(...closes) * 1.05;
+      const xAt = i => 48 + (i / Math.max(1, historyData.length - 1)) * (w - 64);
+      const yAt = v => h - 24 - ((v - minP) / Math.max(1, maxP - minP)) * (h - 42);
+
+      pctx.strokeStyle = "#38bdf8"; pctx.lineWidth = 1.6; pctx.beginPath();
+      closes.forEach((c, i) => { const x = xAt(i), y = yAt(c); i ? pctx.lineTo(x, y) : pctx.moveTo(x, y); });
+      pctx.stroke();
+
+      scores.forEach((s, i) => {
+        if (s.bullScore >= 3) { pctx.fillStyle = "rgba(239,68,68,0.88)"; pctx.fillRect(xAt(i) - 1.5, yAt(closes[i]) - 4, 3, 3); }
+        else if (s.bearScore >= 3) { pctx.fillStyle = "rgba(34,197,94,0.82)"; pctx.fillRect(xAt(i) - 1.5, yAt(closes[i]) + 2, 3, 3); }
+      });
+
+      const cx = xAt(idx);
+      pctx.strokeStyle = "#fff"; pctx.setLineDash([4, 4]);
+      pctx.beginPath(); pctx.moveTo(cx, 10); pctx.lineTo(cx, h - 16); pctx.stroke();
+      pctx.setLineDash([]);
+
+      const sc = document.getElementById("scoreChart"), sctx = sc.getContext("2d");
+      const sw = sc.width, sh = sc.height;
+      sctx.clearRect(0, 0, sw, sh);
+      const sy = v => sh - 18 - (v / 4) * (sh - 28);
+      const drawS = (fn, color) => {
+        sctx.strokeStyle = color; sctx.lineWidth = 1.5; sctx.beginPath();
+        scores.forEach((s, i) => { const x = xAt(i), y = sy(fn(s)); i ? sctx.lineTo(x, y) : sctx.moveTo(x, y); });
+        sctx.stroke();
+      };
+      drawS(s => s.bearScore, "#22c55e");
+      drawS(s => s.bullScore, "#ef4444");
+    }
+
+    function render() {
+      if (!historyData.length) return;
+      idx = Math.max(0, Math.min(historyData.length - 1, idx));
+      const row = historyData[idx];
+      const scores = historyData.map((_, i) => scoreAt(i));
+      const cur = scores[idx];
+
+      document.getElementById("sourcePill").textContent = sourceLabel;
+      document.getElementById("slider").max = historyData.length - 1;
+      document.getElementById("slider").value = idx;
+      document.getElementById("idxLabel").textContent = `${idx + 1} / ${historyData.length} 天`;
+      document.getElementById("jumpDate").value = row.date;
+
+      document.getElementById("kpiPrice").textContent = `$${Number(row.close).toLocaleString()}`;
+      document.getElementById("kpiDate").textContent = row.date;
+      document.getElementById("kpiBear").textContent = `${cur.bearScore} / 4`;
+      document.getElementById("kpiBearSub").textContent = cur.bearScore >= 3 ? "强抄底区" : (cur.bearScore >= 2 ? "试错/定投" : "观察");
+      document.getElementById("kpiBull").textContent = `${cur.bullScore} / 4`;
+      document.getElementById("kpiBullSub").textContent = cur.bullScore >= 3 ? "阶梯减仓" : (cur.bullScore >= 2 ? "警戒" : "持有");
+      document.getElementById("kpiMult").textContent = `${cur.mult.toFixed(1)}x`;
+      document.getElementById("kpiRightSub").textContent = row.is_real_snapshot ? (cur.rightOk ? "实盘已确认" : "实盘未确认") : "仅末日快照核对";
+
+      const renderDims = (dims, side) => dims.map(d => {
+        const cls = d.ok ? (side === "buy" ? "on-buy" : "on-sell") : (d.cls || "off");
+        return `<li><span>${d.name} (${d.val})</span><span class="${cls}">${d.ok ? "达标" : "未达标"}</span></li>`;
+      }).join("");
+
+      document.getElementById("bearDims").innerHTML = renderDims(cur.bearDims, "buy");
+      document.getElementById("bullDims").innerHTML = renderDims(cur.bullDims, "sell");
+      draw(scores);
+    }
+
+    async function tryFetchJson(path) {
+      const res = await fetch(path, { cache: "no-store" });
+      if (!res.ok) throw new Error(path);
+      return await res.json();
+    }
+
+    async function loadAuto() {
+      for (const p of ["data/history_10y.json", "data/history_5y.json"]) {
+        try {
+          const arr = await tryFetchJson(p);
+          if (Array.isArray(arr) && arr.length) {
+            historyData = arr; idx = arr.length - 1; sourceLabel = `自动读取 ${p}`; render(); return;
+          }
+        } catch (_) {}
+      }
+      sourceLabel = "请导入 history_10y.json";
+      document.getElementById("sourcePill").textContent = sourceLabel;
+    }
+
+    const move = d => { idx += d; render(); };
+    document.getElementById("slider").oninput = e => { idx = Number(e.target.value); render(); };
+    document.getElementById("btnPrev1").onclick = () => move(-1);
+    document.getElementById("btnNext1").onclick = () => move(1);
+    document.getElementById("btnPrev30").onclick = () => move(-30);
+    document.getElementById("btnNext30").onclick = () => move(30);
+    document.getElementById("btnReload").onclick = loadAuto;
+    document.getElementById("jumpDate").onchange = e => { const i = historyData.findIndex(r => r.date >= e.target.value); if (i >= 0) { idx = i; render(); } };
+    document.getElementById("fileHistory").onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      historyData = JSON.parse(await f.text()); idx = historyData.length - 1; sourceLabel = f.name; render();
+    };
+
+    let timer = null;
+    document.getElementById("btnPlay").onclick = e => {
+      if (timer) { clearInterval(timer); timer = null; e.target.textContent = "播放"; }
+      else { e.target.textContent = "暂停"; timer = setInterval(() => move(1), 60); }
+    };
+
+    ["athPrice", "athDate", "macroPeaked", "fgThreshold", "fundingPctThresh", "fgPersistDays", "mvrvProxyBull", "mvrvProxyPctBull"].forEach(id => {
+      const el = document.getElementById(id);
+      el.onchange = () => { cfg[id] = el.type === "number" ? Number(el.value) : el.value; render(); };
+    });
+
+    loadAuto();
+  </script>
+</body>
+</html>
