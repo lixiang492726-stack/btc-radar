@@ -154,58 +154,119 @@ def fetch_fg_history(existing_rows: list[dict]) -> dict[str, int]:
     return fallback
 
 
+def _fetch_okx_funding_history(start_ms: int, end_ms: int) -> dict[str, float]:
+    """OKX BTC-USDT-SWAP 历史资金费率（分页倒序拉取）。"""
+    buckets: dict[str, list[float]] = {}
+    after = ""
+    pages = 0
+    while pages < 60:
+        pages += 1
+        url = (
+            "https://www.okx.com/api/v5/public/funding-rate-history"
+            f"?instId=BTC-USDT-SWAP&limit=100"
+            + (f"&after={after}" if after else "")
+        )
+        payload = fetch_json(url)
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        if not rows:
+            break
+        oldest_ts = None
+        for r in rows:
+            ts = int(r["fundingTime"])
+            oldest_ts = ts if oldest_ts is None else min(oldest_ts, ts)
+            if ts < start_ms or ts > end_ms:
+                continue
+            d = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            buckets.setdefault(d, []).append(float(r["fundingRate"]))
+        if oldest_ts is None or oldest_ts <= start_ms:
+            break
+        after = str(oldest_ts)
+        time.sleep(0.12)
+    return {d: round(sum(v) / len(v), 6) for d, v in buckets.items()}
+
+
+def _fetch_bybit_funding_history(start_ms: int, end_ms: int) -> dict[str, float]:
+    """Bybit BTCUSDT 线性合约历史资金费率。"""
+    buckets: dict[str, list[float]] = {}
+    cursor = start_ms
+    pages = 0
+    while cursor < end_ms and pages < 80:
+        pages += 1
+        url = (
+            "https://api.bybit.com/v5/market/funding/history"
+            f"?category=linear&symbol=BTCUSDT&startTime={cursor}&endTime={end_ms}&limit=200"
+        )
+        payload = fetch_json(url)
+        result = payload.get("result", {}) if isinstance(payload, dict) else {}
+        rows = result.get("list", [])
+        if not rows:
+            break
+        timestamps = []
+        for r in rows:
+            ts = int(r["fundingRateTimestamp"])
+            timestamps.append(ts)
+            d = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            buckets.setdefault(d, []).append(float(r["fundingRate"]))
+        max_ts = max(timestamps)
+        if max_ts <= cursor:
+            break
+        cursor = max_ts + 1
+        time.sleep(0.12)
+    return {d: round(sum(v) / len(v), 6) for d, v in buckets.items()}
+
+
 def fetch_funding_history(
     start_ms: int,
     end_ms: int,
     existing_rows: list[dict],
 ) -> dict[str, float]:
-    """多源拉取资金费率；失败时合并已有 history_10y.json 缓存，避免永久变缺。"""
+    """多源拉取资金费率（Binance -> OKX -> Bybit），失败时合并旧缓存。"""
     cached = _load_existing_funding(existing_rows)
-    if start_ms <= 0 or end_ms <= start_ms:
-        if cached:
-            print(f"[INFO] 复用缓存历史费率 ({len(cached)} 天)")
-        return cached
+    merged = dict(cached)
 
-    hosts = (
-        "https://fapi.binance.com",
-        "https://fapi.binance.vision",
-    )
+    if start_ms > 0 and end_ms > start_ms:
+        for host in ("https://fapi.binance.com", "https://fapi.binance.vision"):
+            buckets: dict[str, list[float]] = {}
+            cursor = start_ms
+            try:
+                while cursor < end_ms:
+                    url = (
+                        f"{host}/fapi/v1/fundingRate"
+                        f"?symbol=BTCUSDT&startTime={cursor}&endTime={end_ms}&limit=1000"
+                    )
+                    rows = fetch_json(url)
+                    if not rows:
+                        break
+                    for r in rows:
+                        d = datetime.fromtimestamp(int(r["fundingTime"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+                        buckets.setdefault(d, []).append(float(r["fundingRate"]))
+                    last_ts = int(rows[-1]["fundingTime"])
+                    if last_ts <= cursor:
+                        break
+                    cursor = last_ts + 1
+                    time.sleep(0.12)
+                if buckets:
+                    for d, v in buckets.items():
+                        merged[d] = round(sum(v) / len(v), 6)
+                    print(f"[INFO] funding 成功: {host} (累计 {len(merged)} 天)")
+                    return merged
+            except Exception as exc:
+                print(f"[WARN] {host} funding 拉取失败: {exc}")
 
-    for host in hosts:
-        buckets: dict[str, list[float]] = {}
-        cursor = start_ms
-        ok = False
-        try:
-            while cursor < end_ms:
-                url = (
-                    f"{host}/fapi/v1/fundingRate"
-                    f"?symbol=BTCUSDT&startTime={cursor}&endTime={end_ms}&limit=1000"
-                )
-                rows = fetch_json(url)
-                if not rows:
-                    break
-                ok = True
-                for r in rows:
-                    d = datetime.fromtimestamp(int(r["fundingTime"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-                    buckets.setdefault(d, []).append(float(r["fundingRate"]))
-                last_ts = int(rows[-1]["fundingTime"])
-                if last_ts <= cursor:
-                    break
-                cursor = last_ts + 1
-                time.sleep(0.12)
-            if ok and buckets:
-                merged = dict(cached)
-                for d, v in buckets.items():
-                    merged[d] = round(sum(v) / len(v), 6)
-                print(f"[INFO] funding 成功: {host} (本次 {len(buckets)} 天, 合并后 {len(merged)} 天)")
-                return merged
-        except Exception as exc:
-            print(f"[WARN] {host} funding 拉取失败: {exc}")
+        for name, fn in (("OKX", _fetch_okx_funding_history), ("Bybit", _fetch_bybit_funding_history)):
+            try:
+                rates = fn(start_ms, end_ms)
+                if rates:
+                    merged.update(rates)
+                    print(f"[INFO] funding 切换 {name} 成功 (累计 {len(merged)} 天)")
+                    return merged
+            except Exception as exc:
+                print(f"[WARN] {name} funding 拉取失败: {exc}")
 
-    if cached:
-        print(f"[WARN] 合约费率接口不可用，复用缓存 {len(cached)} 天历史费率")
-        return cached
-    print("[WARN] 合约费率接口不可用且无本地缓存，funding 将暂为空")
+    if merged:
+        print(f"[WARN] 复用历史费率缓存 ({len(merged)} 天)")
+        return merged
+    print("[WARN] 所有费率源均不可用，funding 暂为空")
     return {}
 
 
