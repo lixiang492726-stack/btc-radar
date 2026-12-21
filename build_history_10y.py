@@ -166,5 +166,7 @@ def fetch_funding_history(
             print(f"[INFO] 复用缓存历史费率 ({len(cached)} 天)")
         return cached
 
-    hosts = (
-        "
+hosts = (
+        "https://fapi.binance.com",
+        "https://fapi.binance.vision",
+    )
