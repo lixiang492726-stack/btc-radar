@@ -2,7 +2,7 @@ name: Update BTC Radar Data
 
 on:
   schedule:
-    - cron: "15 * * *"
+    - cron: "15 * * * *"
   workflow_dispatch:
 
 permissions:
